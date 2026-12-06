@@ -117,6 +117,9 @@ default 80/10/10 mix, writes are the first limit, at about 1,000 commits a secon
 between 6,000 and 8,000 req/s, when every CPU is busy. The reader also exports its Redis
 pool's waits and timeouts on `/metrics`.
 
+Every measurement behind these numbers, with its setup and commands, is in
+[bench/results/](bench/results/).
+
 The same system also runs on Kubernetes, in a local kind cluster with one control-plane
 node and two workers. MySQL, Kafka, Kafka Connect and Redis run as StatefulSets with their
 own disks. Two writers and three readers sit behind CPU autoscalers (2 to 6 and 3 to 10
