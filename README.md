@@ -3,8 +3,6 @@
 A Go service that keeps a Redis cache in sync with MySQL by reading MySQL's own change
 log (the **binlog**), instead of trusting application code to update the cache.
 
-> Built pair-coding with **Claude** (Anthropic) through design, reviews, and tests.
-
 ## What is this
 
 Caching makes reads fast, but it creates a hard problem: **when data changes in the
@@ -80,9 +78,9 @@ cdc-cache-invalidation/
 └── README.md
 ```
 
-## Status
+## What it does
 
-Work in progress. The writer (`:8080`) serves `POST /api/v1/items` and
+The writer (`:8080`) serves `POST /api/v1/items` and
 `PUT`/`DELETE /api/v1/items/{id}`. The reader (`:8081`) serves `GET /api/v1/items/{id}`
 through a Redis cache (cache-aside, TTL from `CACHE_TTL`, default 10 minutes) and marks
 each response `X-Cache: HIT` or `MISS`. If Redis fails, the reader falls back to MySQL.
@@ -92,10 +90,10 @@ metrics on `/metrics`.
 The writer only writes MySQL. Debezium reads the MySQL binlog and publishes each row change
 to Kafka (`cdc.catalog.items`), and the invalidator (`:8082`) deletes the item's Redis key
 for every change, including changes made outside the writer. It commits its Kafka offset only
-after the delete, and it retries while Redis is down. A read right after a write can still
-return the old value for about 0.3s at p50 and 0.9s at p99. The invalidator also serves
-`/healthz`, `/readyz` and `/metrics`. `make up` starts the whole stack and registers the
-Debezium connector.
+after the delete, and it retries while Redis is down. Debezium polls the binlog every 50ms,
+so a read right after a write can still return the old value for about 40ms at p50 and
+100ms at p99. The invalidator also serves `/healthz`, `/readyz` and `/metrics`. `make up`
+starts the whole stack and registers the Debezium connector.
 
 One invalidator process runs `KAFKA_CONCURRENCY` Kafka clients (default 3), each its own
 member of the consumer group, so each owns its partitions alone. `KAFKA_BALANCER` picks how
@@ -126,12 +124,22 @@ pods), three invalidator pods with 3 members each share the topic's 6 partitions
 members wait idle), and ingress-nginx routes
 `writer.cache.local` and `reader.cache.local` from the host's port 80.
 
+The 6 partitions limit how far the invalidator scales, because Kafka gives each partition to
+one member only. With 7ms of added network delay on Redis, one member deletes 139 keys a
+second, 6 members keep up with 600 updates a second, and a 7th member gets no partition and
+deletes nothing.
+
+When Kubernetes stops a writer or reader pod, the pod waits 5s before it gets SIGTERM, so
+ingress-nginx stops sending it new requests first. The server then has 10s to finish the
+requests it already has. An invalidator pod that gets SIGTERM commits its offsets and leaves
+the consumer group.
+
 ## How to run
 
 Prerequisites: Go 1.27+, Docker with Compose v2, make.
 
 ```bash
-make up                          # build images, start MySQL, Redis, writer, reader
+make up                          # build and start the whole stack, register the connector
 curl localhost:8080/readyz       # writer: "ready" once MySQL is reachable
 curl localhost:8081/readyz       # reader
 curl -i localhost:8081/api/v1/items/1   # X-Cache: MISS the first time, HIT after
